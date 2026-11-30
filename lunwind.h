@@ -14,7 +14,10 @@
 **   lparser.c, lundump.c, lfunc.c
 **               a function's finished code moves into the arena
 **   ldo.c       the outermost entry into a thread saves the context
-**               needed to carry on unwinding in C (luaW_Context)
+**               needed to carry on unwinding in C (luaW_Context); and
+**               ldo.c and lvm.c keep track of which thread is running
+**               ('luaW_running') and of who entered it ('unwindfrom'),
+**               which links the frames of coroutines to their resumers'
 **
 ** The same scheme, for CPython, is in the pycallocs repository
 ** (docs/bytecode-unwind-poc).
@@ -49,6 +52,30 @@ typedef struct luaW_Context {
     "movq %%r14, 48(%0)\n" \
     "movq %%r15, 56(%0)\n" \
     : : "r"(ctx) : "rax", "memory")
+
+
+/*
+** The thread whose interpreter loop is the innermost one live on this OS
+** thread's C stack, or NULL.  'luaV_execute' sets it on entry; whoever
+** may have run another thread's loop puts back what was there ('ccall',
+** 'luaD_rawrunprotected').  When a thread is entered from C, the value
+** it finds here is recorded in its 'unwindfrom': the thread, if any,
+** whose Lua frames lie below its own on the C stack.
+**
+** It is for frame rules that describe 'luaV_execute' itself as a
+** transition into the Lua frames: they have nothing to go on but the
+** thread (evalframes.py in the pycallocs repository,
+** docs/bytecode-unwind-poc).
+*/
+LUAI_DDEC(__thread lua_State *luaW_running;)
+
+
+/*
+** Give the debugger a name and a line table for every function it has
+** not been told about yet.  Called on entry to the interpreter loop and
+** by 'lua_callnative'.
+*/
+LUAI_FUNC void luaW_registernames (void);
 
 
 /*

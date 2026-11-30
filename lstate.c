@@ -232,6 +232,7 @@ static void f_luaopen (lua_State *L, void *ud) {
 ** any memory (to avoid errors)
 */
 static void preinit_thread (lua_State *L, global_State *g) {
+  L->unwindfrom = NULL;
   G(L) = g;
   L->stack.p = NULL;
   L->ci = NULL;

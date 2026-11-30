@@ -299,6 +299,7 @@ struct lua_State {
   struct lua_longjmp *errorJmp;  /* current error recover point */
   CallInfo base_ci;  /* CallInfo for first level (C host) */
   luaW_Context unwind;  /* where C carries on below this thread's frames */
+  struct lua_State *unwindfrom;  /* thread running below this one, or NULL */
   volatile lua_Hook hook;
   ptrdiff_t errfunc;  /* current error handling function (stack index) */
   l_uint32 nCcalls;  /* number of nested non-yieldable or C calls */

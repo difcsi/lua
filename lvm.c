@@ -1238,6 +1238,8 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
 #if LUA_USE_JUMPTABLE
 #include "ljumptab.h"
 #endif
+  luaW_running = L;  /* this loop is now the innermost one */
+  luaW_registernames();  /* what it is about to run should have a name */
  startfunc:
   trap = L->hookmask;
  returning:  /* trap already set */

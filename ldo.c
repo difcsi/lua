@@ -163,11 +163,13 @@ l_noret luaD_throwbaselevel (lua_State *L, TStatus errcode) {
 
 TStatus luaD_rawrunprotected (lua_State *L, Pfunc f, void *ud) {
   l_uint32 oldnCcalls = L->nCcalls;
+  lua_State *running = luaW_running;
   lua_longjmp lj;
   lj.status = LUA_OK;
   lj.previous = L->errorJmp;  /* chain new error handler */
   L->errorJmp = &lj;
   LUAI_TRY(L, &lj, f, ud);  /* call 'f' catching errors */
+  luaW_running = running;  /* whatever loop ran in there is over */
   L->errorJmp = lj.previous;  /* restore old error handler */
   L->nCcalls = oldnCcalls;
   return lj.status;
@@ -771,17 +773,21 @@ CallInfo *luaD_precall (lua_State *L, StkId func, int nresults) {
 */
 l_sinline void ccall (lua_State *L, StkId func, int nResults, l_uint32 inc) {
   CallInfo *ci;
+  lua_State *running = luaW_running;
   L->nCcalls += inc;
   if (l_unlikely(getCcalls(L) >= LUAI_MAXCCALLS)) {
     checkstackp(L, 0, func);  /* free any use of EXTRA_STACK */
     luaE_checkcstack(L);
   }
-  if (L->ci == &L->base_ci)  /* entering the thread from its C host? */
-    luaW_capture(&L->unwind);  /* an unwinder carries on from here */
+  if (L->ci == &L->base_ci) {  /* entering the thread from its C host? */
+    luaW_capture(&L->unwind);  /* an unwinder carries on from here... */
+    L->unwindfrom = (running != L) ? running : NULL;  /* ...or there */
+  }
   if ((ci = luaD_precall(L, func, nResults)) != NULL) {  /* Lua function? */
     ci->callstatus |= CIST_FRESH;  /* mark that it is a "fresh" execute */
     luaV_execute(L, ci);  /* call it */
   }
+  luaW_running = running;
   L->nCcalls -= inc;
 }
 
@@ -934,7 +940,9 @@ static void resume (lua_State *L, void *ud) {
   int n = *(cast(int*, ud));  /* number of arguments */
   StkId firstArg = L->top.p - n;  /* first argument */
   CallInfo *ci = L->ci;
-  luaW_capture(&L->unwind);  /* below a coroutine's frames: its resume */
+  luaW_capture(&L->unwind);  /* below a coroutine's frames: its resume... */
+  L->unwindfrom = (luaW_running != L) ? luaW_running : NULL;  /* ...or
+                                               the frames of its resumer */
   if (L->status == LUA_OK)  /* starting a coroutine? */
     ccall(L, firstArg - 1, LUA_MULTRET, 0);  /* just call its body */
   else {  /* resuming from previous yield */

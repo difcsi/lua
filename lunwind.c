@@ -179,13 +179,18 @@ __attribute__((used)) static void unwindconstants (void) {
     ".set LUAW_ctx_r13, %c10\n"
     ".set LUAW_ctx_r14, %c11\n"
     ".set LUAW_ctx_r15, %c12\n"
+    ".set LUAW_from, %c13\n"
+    ".set LUAW_ci, %c14\n"
     : : "i"(offsetof(CallInfo, previous)),
         "i"(offsetof(CallInfo, callstatus)),
         "i"(CIST_C),
         "i"(offsetof(CallInfo, u.l.savedpc)),
         "i"(ARENA_SIZE),
         "i"(CTX(pc)), "i"(CTX(rsp)), "i"(CTX(rbp)), "i"(CTX(rbx)),
-        "i"(CTX(r12)), "i"(CTX(r13)), "i"(CTX(r14)), "i"(CTX(r15)));
+        "i"(CTX(r12)), "i"(CTX(r13)), "i"(CTX(r14)), "i"(CTX(r15)),
+        "i"(cast_int(offsetof(lua_State, unwindfrom)) -
+            cast_int(offsetof(lua_State, base_ci))),
+        "i"(offsetof(lua_State, ci)));
 }
 
 /*
@@ -205,12 +210,14 @@ __attribute__((used)) static void unwindconstants (void) {
 **        cubic in the depth of the stack).
 **
 ** The caller of a frame is its 'previous', stepping over the CallInfos
-** of C functions.  The chain ends at the thread's 'base_ci'.  There the
-** rules hand back the context saved when the thread was entered
-** (luaW_Context, at a fixed offset from base_ci in the lua_State): a PC
-** in the C function that entered it, and the registers that function's
-** frame information is expressed in.  From there on the compiler's
-** frame information applies.
+** of C functions.  A thread's chain ends at its 'base_ci'.  If the
+** thread was entered while another was running (a coroutine by its
+** resumer, as a rule), that one's frames come next: the walk carries on
+** at its 'ci'.  Otherwise the rules hand back the context saved when the
+** thread was entered (luaW_Context, at a fixed offset from base_ci in
+** the lua_State): a PC in the C function that entered it, and the
+** registers that function's frame information is expressed in.  From
+** there on the compiler's frame information applies.
 **
 ** Each rule is a DW_CFA_val_expression, evaluated with the frame's CFA
 ** already on the DWARF stack; luaw_rule assembles one from three parts,
@@ -231,9 +238,10 @@ __asm__(
 "1:\n"
 "    .endm\n"
 
-/* With Q on the stack: follow 'previous' over C frames.  Falls out at
+/* With Q on the stack: follow 'previous' over C frames, and from one
+   thread's base_ci to the 'ci' of the thread below it.  Falls out at
    .Llua<id> with a Lua frame or NULL on top; jumps to .Lnative<id> with
-   base_ci on top when a C frame has no previous frame. */
+   the last base_ci on top when there is no thread below. */
 "    .macro luaw_walk id\n"
 ".Lloop\\id:\n"
 "    .byte 0x12\n"                              /* dup */
@@ -254,7 +262,18 @@ __asm__(
 "    .byte 0x12\n"                              /* dup */
 "    luaw_bra .Lmore\\id\n"
 "    .byte 0x13\n"                              /* drop              base_ci */
+"    .byte 0x12\n"                              /* dup */
+"    .byte 0x11\n    .sleb128 LUAW_from\n"     /* consts unwindfrom - base_ci */
+"    .byte 0x22, 0x06\n"                        /* plus; deref       base_ci from */
+"    .byte 0x12\n"                              /* dup */
+"    luaw_bra .Lbelow\\id\n"
+"    .byte 0x13\n"                              /* drop              base_ci */
 "    luaw_skip .Lnative\\id\n"
+".Lbelow\\id:\n"
+"    .byte 0x16, 0x13\n"                        /* swap; drop        from */
+"    .byte 0x23\n    .uleb128 LUAW_ci\n"
+"    .byte 0x06\n"                              /* deref             from->ci */
+"    luaw_skip .Lloop\\id\n"
 ".Lmore\\id:\n"
 "    .byte 0x16, 0x13\n"                        /* swap; drop        Qprev */
 "    luaw_skip .Lloop\\id\n"
@@ -439,12 +458,12 @@ __asm__(
 "    .popsection\n"
 );
 
-static void registernames (void);
+__thread lua_State *luaW_running = NULL;
 
 
 LUA_API void lua_callnative (lua_State *L, void (*thunk) (void *),
                              void *env) {
-  registernames();
+  luaW_registernames();
   luaW_transitionshim(thunk, env, L->ci);
 }
 
@@ -817,7 +836,7 @@ static void buf_funcname (Buf *b, const Proto *p) {
 ** What the debugger has been told, as consecutive stretches of the
 ** arena, each described by one registered image (or by none, when
 ** nothing in it was alive).  A batch is as large as the arena grew
-** between two calls of registernames.
+** between two calls of luaW_registernames.
 */
 typedef struct NameBatch {
   size_t start, end;  /* arena offsets */
@@ -834,7 +853,7 @@ static size_t namesupto;  /* arena bytes described so far */
 /*
 ** The slot at this arena offset holds new code.  If the debugger was
 ** told a name for what used to be there, that description is withdrawn
-** and remade at the next registernames.
+** and remade at the next luaW_registernames.
 */
 static void slotreused (size_t offset) {
   size_t lo = 0, hi = nbatches;
@@ -935,7 +954,7 @@ static void unregisterentry (jit_code_entry *entry) {
 ** not been told about yet, and correct what it was told about slots
 ** that have changed hands.
 */
-static void registernames (void) {
+void luaW_registernames (void) {
   size_t used = arenaused;
   if (used == namesupto && !anystale)
     return;
