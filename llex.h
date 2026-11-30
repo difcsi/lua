@@ -74,6 +74,8 @@ typedef struct LexState {
   Table *h;  /* to avoid collection/reuse strings */
   struct Dyndata *dyd;  /* dynamic structures used by the parser */
   TString *source;  /* current source name */
+  TString *lastname;  /* last name read by the parser */
+  TString *fname;  /* name of the function about to be parsed, or NULL */
   TString *envn;  /* environment variable name */
   TString *brkn;  /* "break" name (used as a label) */
   TString *glbn;  /* "global" name (when not a reserved word) */

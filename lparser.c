@@ -144,6 +144,7 @@ static TString *str_checkname (LexState *ls) {
   TString *ts;
   check(ls, TK_NAME);
   ts = ls->t.seminfo.ts;
+  ls->lastname = ts;
   luaX_next(ls);
   return ts;
 }
@@ -836,6 +837,7 @@ static void close_func (LexState *ls) {
   lua_assert(fs->bl == NULL);
   luaK_finish(fs);
   luaM_shrinkvector(L, f->code, f->sizecode, fs->pc, Instruction);
+  luaW_adoptcode(L, f, 1);  /* final: give it a place an unwinder can name */
   luaM_shrinkvector(L, f->lineinfo, f->sizelineinfo, fs->pc, ls_byte);
   luaM_shrinkvector(L, f->abslineinfo, f->sizeabslineinfo,
                        fs->nabslineinfo, AbsLineInfo);
@@ -1108,6 +1110,11 @@ static void body (LexState *ls, expdesc *e, int ismethod, int line) {
   BlockCnt bl;
   new_fs.f = addprototype(ls);
   new_fs.f->linedefined = line;
+  if (ls->fname != NULL) {  /* declared with a name? */
+    new_fs.f->uname = ls->fname;
+    luaC_objbarrier(ls->L, new_fs.f, ls->fname);
+    ls->fname = NULL;
+  }
   open_func(ls, &new_fs, &bl);
   checknext(ls, '(');
   if (ismethod) {
@@ -1787,6 +1794,7 @@ static void localfunc (LexState *ls) {
   int fvar = fs->nactvar;  /* function's variable index */
   new_localvar(ls, str_checkname(ls));  /* new local variable */
   adjustlocalvars(ls, 1);  /* enter its scope */
+  ls->fname = ls->lastname;
   body(ls, &b, 0, ls->linenumber);  /* function created in next register */
   /* debug information will only see the variable after this point! */
   localdebuginfo(fs, fvar)->startpc = fs->pc;
@@ -1993,6 +2001,7 @@ static void funcstat (LexState *ls, int line) {
   luaX_next(ls);  /* skip FUNCTION */
   ismethod = funcname(ls, &v);
   check_readonly(ls, &v);
+  ls->fname = ls->lastname;  /* last name of 'a.b.c:m' */
   body(ls, &b, ismethod, line);
   luaK_storevar(ls->fs, &v, &b);
   luaK_fixline(ls->fs, line);  /* definition "happens" in the first line */

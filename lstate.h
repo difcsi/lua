@@ -15,6 +15,7 @@ typedef struct CallInfo CallInfo;
 
 
 #include "lobject.h"
+#include "lunwind.h"
 #include "ltm.h"
 #include "lzio.h"
 
@@ -297,6 +298,7 @@ struct lua_State {
   struct lua_State *twups;  /* list of threads with open upvalues */
   struct lua_longjmp *errorJmp;  /* current error recover point */
   CallInfo base_ci;  /* CallInfo for first level (C host) */
+  luaW_Context unwind;  /* where C carries on below this thread's frames */
   volatile lua_Hook hook;
   ptrdiff_t errfunc;  /* current error handling function (stack index) */
   l_uint32 nCcalls;  /* number of nested non-yieldable or C calls */

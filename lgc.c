@@ -680,6 +680,7 @@ static l_mem traverseudata (global_State *g, Udata *u) {
 static l_mem traverseproto (global_State *g, Proto *f) {
   int i;
   markobjectN(g, f->source);
+  markobjectN(g, f->uname);
   for (i = 0; i < f->sizek; i++)  /* mark literals */
     markvalue(g, &f->k[i]);
   for (i = 0; i < f->sizeupvalues; i++)  /* mark upvalue names */

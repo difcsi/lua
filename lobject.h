@@ -669,6 +669,7 @@ typedef struct Proto {
   AbsLineInfo *abslineinfo;  /* idem */
   LocVar *locvars;  /* information about local variables (debug information) */
   TString  *source;  /* used for debug information */
+  TString  *uname;  /* name it was declared with, if any (for unwinders) */
   GCObject *gclist;
 } Proto;
 
