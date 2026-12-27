@@ -1930,7 +1930,7 @@ Foreign *luaA_getorcreatebase (lua_State *L, void *addr) {
 
   err = __liballocs_get_alloc_info(raw, &allocator, &alloc_start,
                                    &alloc_size, &alloc_type, NULL);
-  if (err || !allocator || !ALLOCATOR_HANDLE_LIFETIME_INSERT(allocator)
+  if (err || !allocator || !allocator->has_lifetime_insert
       || !alloc_type)
     return NULL;
 
