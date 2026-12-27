@@ -103,6 +103,8 @@ typedef struct ForeignTypeFunction {
 /* additional Foreign flags (lobject.h defines FF_BASE, FF_HANDLE) */
 #define FF_RELEASED	4  /* release()d: backing chunk may be gone */
 #define FF_CLOSURE	8  /* addr is an ffi trampoline (see lallocsffi.c) */
+#define FF_UNTYPED	16 /* byte-array base of memory with no foreign
+                              type: only holds, never handed out */
 
 /* }================================================================== */
 
@@ -194,8 +196,10 @@ LUAI_FUNC Foreign *luaA_internlookup (AllocsState *as, void *addr,
                                       ForeignType *ftype, size_t length);
 LUAI_FUNC void luaA_pushforeign (lua_State *L, Foreign *f);
 
-/* the registered base Foreign for the allocation containing addr,
-** creating it if liballocs can type the allocation; NULL otherwise */
+/* the registered base Foreign for the allocation containing addr, at
+** its start, creating it for any allocation with lifetime inserts: of
+** the allocation's type, an array of it for a pointer type, else
+** FF_UNTYPED bytes; NULL otherwise */
 LUAI_FUNC Foreign *luaA_getorcreatebase (lua_State *L, void *addr);
 
 /* uniqtype -> ForeignType (memoized; NULL with message pushed) */
