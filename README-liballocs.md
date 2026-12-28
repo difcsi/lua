@@ -56,7 +56,9 @@ make -j LIBALLOCS_CONFIG=1 LIBALLOCS_LINK=dummyweaks \
 ```
 
 Optional: `STACKSCAN_HOME=...` enables the Alaska handle
-(`ss_translate`) paths. `lallocs*.o` build with `-std=gnu11 -fPIC`
+(`ss_translate`) paths, and `ALASKA_HOME=...` (an Alaska install
+tree) with it builds them against the Alaska runtime and links
+libalaska. `lallocs*.o` build with `-std=gnu11 -fPIC`
 (liballocs headers need GNU C and reference protected DSO data);
 the rest of the tree keeps the stock flags.
 
