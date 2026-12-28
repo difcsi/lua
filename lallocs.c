@@ -385,6 +385,19 @@ Foreign *luaA_internlookup (AllocsState *as, void *addr,
 ** arrives with milestone M3. Callbacks touch only native structures.
 */
 
+/* basemap key of the allocation at raw 'start' that 'p' points into:
+** the handle of its start for Alaska objects */
+static const void *basekey (const void *p, const void *raw,
+                            const void *start) {
+  if (ss_is_handle(p))
+    return (const char *)p - ((const char *)raw - (const char *)start);
+#ifdef SS_HAVE_ALASKA
+  return ss_handle_for((void *)start);
+#else
+  return start;
+#endif
+}
+
 /* does this C slot lie inside an allocation that Lua already views
 ** (i.e. one with a base Foreign)? Such slots are internal edges: the
 ** traversal discovers them, and rooting them is precisely the
@@ -395,10 +408,15 @@ static int slot_is_lua_known (AllocsState *as, const void **from) {
   struct liballocs_err *err;
   Foreign *f = cast(Foreign *, luaA_mapget(&as->basemap, from));
   if (f == NULL && allocs_runtime_present()) {
-    err = __liballocs_get_alloc_info(from, &a, &alloc_start, NULL, NULL,
+    void *raw = ss_translate((void *)from);
+    err = __liballocs_get_alloc_info(raw, &a, &alloc_start, NULL, NULL,
                                      NULL);
-    if (!err && alloc_start != NULL)
-      f = cast(Foreign *, luaA_mapget(&as->basemap, alloc_start));
+    if (!err && alloc_start != NULL) {
+      const void *key = basekey(from, raw, alloc_start);
+      f = cast(Foreign *, luaA_mapget(&as->basemap, key));
+      if (f == NULL && key != alloc_start)
+        f = cast(Foreign *, luaA_mapget(&as->basemap, alloc_start));
+    }
   }
   /* untyped bases are not traversed: their slots stay roots */
   return f != NULL && !(f->flags & FF_UNTYPED);
@@ -564,17 +582,26 @@ Foreign *luaA_toforeign (lua_State *L, int idx) {
 
 /* mark the base Foreign viewing the allocation 'target' points into
 ** (exact basemap hit for base pointers, else resolve the allocation
-** start); interior pointers to unknown chunks are invisible edges */
+** start: its handle-keyed base, and a base keyed by its raw start
+** too); interior pointers to unknown chunks are invisible edges */
 static l_mem marktarget (global_State *g, AllocsState *as, void *target) {
   Foreign *tf = cast(Foreign *, luaA_mapget(&as->basemap, target));
   if (tf == NULL && allocs_runtime_present()) {
     struct allocator *a = NULL;
     const void *alloc_start = NULL;
+    void *raw = ss_translate(target);
     struct liballocs_err *err =
-        __liballocs_get_alloc_info(target, &a, &alloc_start, NULL, NULL,
+        __liballocs_get_alloc_info(raw, &a, &alloc_start, NULL, NULL,
                                    NULL);
-    if (!err && alloc_start != NULL)
-      tf = cast(Foreign *, luaA_mapget(&as->basemap, alloc_start));
+    if (!err && alloc_start != NULL) {
+      const void *key = basekey(target, raw, alloc_start);
+      tf = cast(Foreign *, luaA_mapget(&as->basemap, key));
+      if (key != alloc_start) {
+        Foreign *rf = cast(Foreign *, luaA_mapget(&as->basemap, alloc_start));
+        if (rf != NULL)
+          luaA_markgcobject(g, obj2gco(rf));
+      }
+    }
   }
   if (tf != NULL)
     luaA_markgcobject(g, obj2gco(tf));
