@@ -432,6 +432,18 @@ static int slot_is_lua_known (AllocsState *as, const void **from) {
   return f != NULL && !(f->flags & FF_UNTYPED);
 }
 
+/* key of a slot in the root set: its handle if it is in an Alaska object,
+** which may move while the slot is a root */
+static const void *rootkey (const void **slot) {
+#ifdef SS_HAVE_ALASKA
+  if (!ss_is_handle(slot) && &alaska_handle_for != NULL) {
+    const void *handle = alaska_handle_for((void *)slot);
+    if (handle != NULL) return handle;
+  }
+#endif
+  return slot;
+}
+
 static void lp_addref (const void *target, const void **from) {
   AllocsState *as;
   pthread_mutex_lock(&g_states_mu);
@@ -440,7 +452,7 @@ static void lp_addref (const void *target, const void **from) {
     if (f == NULL) continue;
     if (slot_is_lua_known(as, from))
       continue;  /* internal edge: the GC traversal covers it */
-    luaA_mapset(NULL, &as->roots, from, f);
+    luaA_mapset(NULL, &as->roots, rootkey(from), f);
     /* Keep the rooted object safe against an in-progress collection:
        it may already have been overlooked (root added after 'atomic')
        or even dead-marked but not yet swept. */
@@ -460,8 +472,10 @@ static void lp_delref (const void *target, const void **from) {
   AllocsState *as;
   (void)target;  /* spurious calls from inexistent locations expected */
   pthread_mutex_lock(&g_states_mu);
-  for (as = g_states; as != NULL; as = as->next)
-    luaA_mapremove(&as->roots, from);
+  for (as = g_states; as != NULL; as = as->next) {
+    if (as->roots.live > 0)
+      luaA_mapremove(&as->roots, rootkey(from));
+  }
   pthread_mutex_unlock(&g_states_mu);
 }
 
@@ -1070,6 +1084,30 @@ int luaA_storestack (lua_State *L, int idx, void *dest, ForeignType *ft) {
 ** ===================================================================
 */
 
+/* count the handles just copied into an object: Alaska drops those in
+** an object it frees */
+static void count_copied (void *raw, size_t size) {
+#ifdef SS_HAVE_ALASKA
+  void **word = cast(void **, raw);
+  size_t i;
+  if ((size_t)raw % sizeof(void *) != 0) return;  /* no pointers in it */
+  for (i = 0; i < size / sizeof(void *); i++)
+    ss_inc_refcount(word[i]);
+#else
+  (void)raw; (void)size;
+#endif
+}
+
+/* ft_store to an object just made; elsewhere only trivially copiable
+** types are stored, or it is to the stack */
+static int store_new (lua_State *L, const TValue *v, void *dest,
+                      ForeignType *ft) {
+  int r = ft->ft_store(L, v, dest, ft);
+  if (r == 0 && ft->ft_kind == COMPOSITE)
+    count_copied(dest, UNIQTYPE_SIZE_IN_BYTES(ft->ft_type));
+  return r;
+}
+
 int luaA_istriviallycopiable (ForeignType *ft) {
   switch (ft->ft_kind) {
     case COMPOSITE:
@@ -1129,6 +1167,7 @@ static int frn_copy (lua_State *L, void *data, ForeignType *ft, TValue *out) {
   if (&__liballocs_set_alloc_type != NULL)
     __liballocs_set_alloc_type(ss_translate(chunk), ft->ft_type);
   memcpy(ss_translate(chunk), ss_translate(data), size);
+  count_copied(ss_translate(chunk), size);
   f = luaA_getorcreatebase(L, chunk);  /* attaches the lifetime policy */
   totally_free(chunk);  /* the policy reference keeps the chunk alive */
   if (f == NULL || (f->flags & FF_UNTYPED))
@@ -1253,6 +1292,7 @@ static int composite_ctor (lua_State *L, int first_arg, ForeignType *ft) {
         return pusherr(L, "trying to copy inside yourself");
       }
       memcpy(raw, luaA_rawaddr(other), size);
+      count_copied(raw, size);
       return 0;
     }
     if (lua_type(L, first_arg) == LUA_TTABLE) {
@@ -1262,8 +1302,8 @@ static int composite_ctor (lua_State *L, int first_arg, ForeignType *ft) {
         if (fld->type == NULL) continue;
         lua_getfield(L, first_arg, fld->name);
         if (!lua_isnil(L, -1)) {
-          if (fld->type->ft_store(L, cfslot(L, -1),
-                                  (char *)raw + fld->offset, fld->type)) {
+          if (store_new(L, cfslot(L, -1), (char *)raw + fld->offset,
+                        fld->type)) {
             lua_remove(L, -2);         /* the fetched value */
             lua_remove(L, result_idx); /* the half-built value */
             return -1;
@@ -1299,8 +1339,8 @@ static int composite_ctor (lua_State *L, int first_arg, ForeignType *ft) {
         continue;
       }
       if ((int)i < nargs) {
-        if (fld->type->ft_store(L, cfslot(L, first_arg + (int)i),
-                                (char *)raw + fld->offset, fld->type)) {
+        if (store_new(L, cfslot(L, first_arg + (int)i),
+                      (char *)raw + fld->offset, fld->type)) {
           lua_remove(L, result_idx);
           return -1;
         }
@@ -1584,7 +1624,7 @@ static int array_fill (lua_State *L, Foreign *f, int tbl_idx) {
   for (i = 1; i <= arglen; i++) {
     int r;
     lua_geti(L, tbl_idx, i);
-    r = at->pointee->ft_store(L, cfslot(L, -1),
+    r = store_new(L, cfslot(L, -1),
                               (char *)raw + (size_t)(i - 1) * esz,
                               at->pointee);
     if (r) { lua_remove(L, -2); return -1; }
@@ -1722,7 +1762,7 @@ int luaA_newcell (lua_State *L, ForeignType *elem_ft, int init_idx) {
 
   if (init_idx) {  /* ...optionally initialised from the given value */
     Foreign *f = frnvalue(s2v(L->top.p - 1));
-    if (elem_ft->ft_store(L, cfslot(L, init_idx), luaA_rawaddr(f), elem_ft)) {
+    if (store_new(L, cfslot(L, init_idx), luaA_rawaddr(f), elem_ft)) {
       lua_remove(L, -2);  /* the half-built cell */
       return -1;
     }
@@ -2066,13 +2106,14 @@ void luaA_retainstoredptr (lua_State *L, Foreign *f, const void **dest,
   AllocsState *as = luaA_getstate(L);
   Foreign *basef;
   if (val == NULL || f->addr != (void *)val) return;
-  if (luaA_mapget(&as->roots, dest) != NULL)
+  if (as->roots.live > 0
+      && luaA_mapget(&as->roots, rootkey(dest)) != NULL)
     return;  /* the GC policy already manages this slot */
   if (slot_is_lua_known(as, dest))
     return;  /* internal edge: the GC traversal covers it */
   basef = cast(Foreign *, luaA_mapget(&as->basemap, val));
   if (basef == f)
-    luaA_mapset(L, &as->roots, dest, f);
+    luaA_mapset(L, &as->roots, rootkey(dest), f);
 }
 
 
@@ -2086,8 +2127,10 @@ static void clear_tracked_slots (AllocsState *as, char *region,
     const void **slot = (const void **)region;
     if (end != NULL && (size_t)(end - region) < sizeof(void *)) return;
     if (*slot) {
+      void *old = cast(void *, *slot);
       lp_delref(NULL, slot);
       *slot = NULL;
+      ss_dec_refcount(old);
     }
   }
   else if (UNIQTYPE_IS_ARRAY_TYPE(t)) {
