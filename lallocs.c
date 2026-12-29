@@ -76,6 +76,8 @@
 #include <handle_query.h>
 #ifdef SS_HAVE_ALASKA
 int ss_raw_seen;
+extern void *alaska_handle_for (void *backing);
+#pragma weak alaska_handle_for
 #endif
 #else
 #define ss_translate(p)		(p)
@@ -391,11 +393,19 @@ static const void *basekey (const void *p, const void *raw,
                             const void *start) {
   if (ss_is_handle(p))
     return (const char *)p - ((const char *)raw - (const char *)start);
-#ifdef SS_HAVE_ALASKA
-  return ss_handle_for((void *)start);
-#else
   return start;
+}
+
+/* the same for a slot, which a store names by its raw address */
+static const void *slotkey (const void *slot, const void *raw,
+                            const void *start) {
+#ifdef SS_HAVE_ALASKA
+  if (!ss_is_handle(slot) && &alaska_handle_for != NULL) {
+    const void *handle = alaska_handle_for((void *)start);
+    if (handle != NULL) return handle;
+  }
 #endif
+  return basekey(slot, raw, start);
 }
 
 /* does this C slot lie inside an allocation that Lua already views
@@ -412,7 +422,7 @@ static int slot_is_lua_known (AllocsState *as, const void **from) {
     err = __liballocs_get_alloc_info(raw, &a, &alloc_start, NULL, NULL,
                                      NULL);
     if (!err && alloc_start != NULL) {
-      const void *key = basekey(from, raw, alloc_start);
+      const void *key = slotkey(from, raw, alloc_start);
       f = cast(Foreign *, luaA_mapget(&as->basemap, key));
       if (f == NULL && key != alloc_start)
         f = cast(Foreign *, luaA_mapget(&as->basemap, alloc_start));
