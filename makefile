@@ -82,6 +82,7 @@ MYLIBS= -ldl
 # liballocs configuration: build the interpreter with native support for
 # liballocs-typed C objects (first-class LUA_TFOREIGN values).
 #   make LIBALLOCS_CONFIG=1 LIBALLOCS_HOME=... [STACKSCAN_HOME=...] \
+#        [ALASKA_HOME=...] \
 #        [BASETYPES_PROVIDER=.../libbasetypes_provider.so] [TESTS=...]
 # The default build (no LIBALLOCS_CONFIG) is pristine upstream Lua.
 ifdef LIBALLOCS_CONFIG
@@ -91,6 +92,10 @@ MYCFLAGS+= -DLUA_USE_LIBALLOCS -DLIFETIME_POLICIES \
 	-I$(LIBALLOCS_HOME)/contrib/liballocstool/include
 ifdef STACKSCAN_HOME
 MYCFLAGS+= -DLUA_ALLOCS_HAVE_STACKSCAN -I$(STACKSCAN_HOME)/include
+ifdef ALASKA_HOME
+MYCFLAGS+= -DSS_HAVE_ALASKA
+MYLIBS+= -L$(ALASKA_HOME)/lib -Wl,-rpath,$(ALASKA_HOME)/lib -lalaska
+endif
 endif
 # LIBALLOCS_LINK=dummyweaks links only the no-op stubs: the foreign
 # machinery is compiled in but inert (used to run the upstream test

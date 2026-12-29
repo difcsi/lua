@@ -74,6 +74,9 @@
 */
 #if defined(LUA_ALLOCS_HAVE_STACKSCAN)
 #include <handle_query.h>
+#ifdef SS_HAVE_ALASKA
+int ss_raw_seen;
+#endif
 #else
 #define ss_translate(p)		(p)
 #define ss_is_handle(p)		0
@@ -83,6 +86,8 @@
 #endif
 
 #ifdef SS_HAVE_ALASKA
+void *halloc (size_t size);
+void hfree (void *ptr);
 #define totally_malloc(x)	halloc(x)
 #define totally_free(ptr)	hfree(ptr)
 #else
