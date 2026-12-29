@@ -46,6 +46,13 @@
 #include <liballocs.h>
 #include <dwarf.h>
 
+#if defined(LUA_ALLOCS_HAVE_STACKSCAN)
+#include <handle_query.h>
+#else
+#define ss_add_handle_callee(p)		((void)(p))
+#define ss_remove_handle_callee(p)	((void)(p))
+#endif
+
 
 /*
 ** {==================================================================
@@ -372,6 +379,7 @@ void luaA_freeclosure (AllocsState *as, Foreign *f) {
   AllocsClosureCtx *ctx = closurectx(as, f);
   if (ctx != NULL) {
     luaA_mapremove(&as->extras, f->addr);
+    ss_remove_handle_callee(f->addr);
     ffi_closure_free(ctx->closure);
     free(ctx);
   }
@@ -471,6 +479,7 @@ int luaA_closurector (lua_State *L, int first_arg, ForeignType *ftt) {
     luaO_pushfstring(L, "%s", "failed to create closure for callable");
     return -1;
   }
+  ss_add_handle_callee(code);
 
   luaA_mapset(L, &as->extras, code, ctx);
   f = luaA_newforeign(L, code, &ft->ft, 0, LUA_VFFUNC);
