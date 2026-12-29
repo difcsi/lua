@@ -44,7 +44,8 @@
 ** Port of the vmextensions/lua LuaForeignType vtable, retargeted from
 ** the public stack API to TValues. Conventions:
 **  - ft_get/ft_copy write exactly one value into *out (a valid,
-**    anchored slot - stack slot or fresh-table cell) on success.
+**    anchored slot - stack slot or fresh-table cell) on success. Their
+**    'data' may be a handle (plus offset): they translate it to read.
 **  - ft_store reads a TValue and writes the C representation to dest.
 **  - ft_ctor keeps the STACK protocol of the extension (args at
 **    [first_arg..top], pushes the constructed value): constructors

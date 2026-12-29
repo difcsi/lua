@@ -720,7 +720,8 @@ static int tointeger_arg (lua_State *L, const TValue *v, int accept_char,
 
 static int bool_get (lua_State *L, void *data, ForeignType *ft, TValue *out) {
   (void)L; (void)ft;
-  if (*(uint8_t *)data != 0) setbtvalue(out); else setbfvalue(out);
+  if (*(uint8_t *)ss_translate(data) != 0) setbtvalue(out);
+  else setbfvalue(out);
   return 0;
 }
 static int bool_store (lua_State *L, const TValue *v, void *dest,
@@ -733,7 +734,7 @@ static int bool_store (lua_State *L, const TValue *v, void *dest,
 #define DEFINE_UINT_GETSTORE(size) \
 static int uint##size##_get (lua_State *L, void *data, ForeignType *ft, \
                              TValue *out) { \
-  uint##size##_t u = *(uint##size##_t *)data; \
+  uint##size##_t u = *(uint##size##_t *)ss_translate(data); \
   (void)L; (void)ft; \
   if ((uint64_t)u > (uint64_t)LUA_MAXINTEGER) \
     { setfltvalue(out, (lua_Number)u); } \
@@ -765,7 +766,7 @@ DEFINE_UINT_GETSTORE(64)
 static int int##size##_get (lua_State *L, void *data, ForeignType *ft, \
                             TValue *out) { \
   (void)L; (void)ft; \
-  setivalue(out, (lua_Integer)*(int##size##_t *)data); \
+  setivalue(out, (lua_Integer)*(int##size##_t *)ss_translate(data)); \
   return 0; \
 } \
 static int int##size##_store (lua_State *L, const TValue *v, void *dest, \
@@ -794,7 +795,8 @@ DEFINE_INT_GETSTORE(64)
 static int char##size##_get (lua_State *L, void *data, ForeignType *ft, \
                              TValue *out) { \
   (void)ft; \
-  setsvalue(L, out, luaS_newlstr(L, (const char *)data, size / 8)); \
+  setsvalue(L, out, luaS_newlstr(L, (const char *)ss_translate(data), \
+                                 size / 8)); \
   return 0; \
 } \
 static int uchar##size##_store (lua_State *L, const TValue *v, void *dest, \
@@ -825,7 +827,7 @@ DEFINE_CHAR_GETSTORE(64)
 #define DEFINE_FLOAT_GETSTORE(t) \
 static int t##_get (lua_State *L, void *data, ForeignType *ft, TValue *out) { \
   (void)L; (void)ft; \
-  setfltvalue(out, (lua_Number)*(t *)data); \
+  setfltvalue(out, (lua_Number)*(t *)ss_translate(data)); \
   return 0; \
 } \
 static int t##_store (lua_State *L, const TValue *v, void *dest, \
@@ -880,7 +882,7 @@ static void pushcomplex (lua_State *L, TValue *out, double re, double im) {
 
 #define DEFINE_COMPLEX_GETSTORE(t) \
 static int t##_get (lua_State *L, void *data, ForeignType *ft, TValue *out) { \
-  complex double z = (complex double)*(t *)data; \
+  complex double z = (complex double)*(t *)ss_translate(data); \
   (void)ft; \
   pushcomplex(L, out, creal(z), cimag(z)); \
   return 0; \
@@ -1436,7 +1438,7 @@ static int addr_typecheck (Foreign *f, ForeignTypeAddress *at) {
 /* dereference: 'data' is the address of a pointer */
 static int addr_get (lua_State *L, void *data, ForeignType *ft, TValue *out) {
   ForeignTypeAddress *at = cast(ForeignTypeAddress *, ft);
-  void *ptr = *(void **)data;
+  void *ptr = *(void **)ss_translate(data);
   Foreign *base;
   Foreign *f;
   if (ptr == NULL) {
@@ -2195,7 +2197,7 @@ int luaA_foreignget (lua_State *L, const TValue *t, const TValue *key,
       checkreleased(L, f);
       if (fft == NULL)
         luaG_runerror(L, "field '%s': foreign datatype is not handled", k);
-      if (fft->ft_get(L, (char *)luaA_rawaddr(f) + off, fft, s2v(val)))
+      if (fft->ft_get(L, (char *)f->addr + off, fft, s2v(val)))
         luaG_errormsg(L);  /* error message pushed by the vtable op */
       return ttypetag(s2v(val));
     }
@@ -2213,7 +2215,7 @@ int luaA_foreignget (lua_State *L, const TValue *t, const TValue *key,
           return LUA_VNIL;
         }
         if (at->pointee->ft_get(L,
-                (char *)luaA_rawaddr(f) + (size_t)(i - 1) * addr_elemsize(at),
+                (char *)f->addr + (size_t)(i - 1) * addr_elemsize(at),
                 at->pointee, s2v(val)))
           luaG_errormsg(L);
         return ttypetag(s2v(val));
@@ -2229,7 +2231,7 @@ int luaA_foreignget (lua_State *L, const TValue *t, const TValue *key,
         checkreleased(L, f);
         if (fft == NULL)
           luaG_runerror(L, "field '%s': foreign datatype is not handled", k);
-        if (fft->ft_get(L, (char *)luaA_rawaddr(f) + off, fft, s2v(val)))
+        if (fft->ft_get(L, (char *)f->addr + off, fft, s2v(val)))
           luaG_errormsg(L);
         return ttypetag(s2v(val));
       }
