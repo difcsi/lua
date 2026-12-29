@@ -531,13 +531,15 @@ LUA_API void *lua_toforeignaddr (lua_State *L, int idx) {
 
 /*
 ** Push the base foreign value for the allocation containing 'addr'
-** (creating it if liballocs can type the allocation); pushes nil and
-** returns 0 when no foreign view can exist for it.
+** (creating it if liballocs has a foreign type for the allocation);
+** pushes nil and returns 0 when no foreign view can exist for it.
 */
 LUA_API int lua_pushforeign (lua_State *L, void *addr) {
   Foreign *f;
   lua_lock(L);
   f = luaA_getorcreatebase(L, addr);
+  if (f != NULL && (f->flags & FF_UNTYPED))
+    f = NULL;  /* it only holds */
   if (f != NULL)
     { setfrnvalue2s(L, L->top.p, f); }
   else

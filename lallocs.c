@@ -20,8 +20,10 @@
 #include "lprefix.h"
 
 
+#include <dlfcn.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -386,14 +388,15 @@ static int slot_is_lua_known (AllocsState *as, const void **from) {
   struct allocator *a = NULL;
   const void *alloc_start = NULL;
   struct liballocs_err *err;
-  if (luaA_mapget(&as->basemap, from) != NULL)
-    return 1;  /* slot at the very start of a known chunk */
-  if (!allocs_runtime_present())
-    return 0;
-  err = __liballocs_get_alloc_info(from, &a, &alloc_start, NULL, NULL, NULL);
-  if (err || alloc_start == NULL)
-    return 0;
-  return luaA_mapget(&as->basemap, alloc_start) != NULL;
+  Foreign *f = cast(Foreign *, luaA_mapget(&as->basemap, from));
+  if (f == NULL && allocs_runtime_present()) {
+    err = __liballocs_get_alloc_info(from, &a, &alloc_start, NULL, NULL,
+                                     NULL);
+    if (!err && alloc_start != NULL)
+      f = cast(Foreign *, luaA_mapget(&as->basemap, alloc_start));
+  }
+  /* untyped bases are not traversed: their slots stay roots */
+  return f != NULL && !(f->flags & FF_UNTYPED);
 }
 
 static void lp_addref (const void *target, const void **from) {
@@ -617,7 +620,7 @@ l_mem luaA_traverseforeign (global_State *g, Foreign *f) {
     luaA_markgcobject(g, obj2gco(f->base));
   if (f->flags & FF_CLOSURE)
     luaA_traverseclosure(g, f);
-  if ((f->flags & FF_BASE) && !(f->flags & FF_RELEASED)
+  if ((f->flags & FF_BASE) && !(f->flags & (FF_RELEASED | FF_UNTYPED))
       && f->ftype != NULL && g->allocs != NULL)
     work += traverse_region(g, g->allocs, cast(char *, luaA_rawaddr(f)),
                             f->ftype->ft_type, f->length);
@@ -1084,7 +1087,7 @@ static int frn_copy (lua_State *L, void *data, ForeignType *ft, TValue *out) {
   memcpy(ss_translate(chunk), ss_translate(data), size);
   f = luaA_getorcreatebase(L, chunk);  /* attaches the lifetime policy */
   totally_free(chunk);  /* the policy reference keeps the chunk alive */
-  if (f == NULL)
+  if (f == NULL || (f->flags & FF_UNTYPED))
     return pusherr(L, "cannot register copied foreign value");
   setfrnvalue(L, out, f);
   return 0;
@@ -1187,7 +1190,7 @@ static int composite_ctor (lua_State *L, int first_arg, ForeignType *ft) {
     __liballocs_set_alloc_type(ss_translate(chunk), ft->ft_type);
   f = luaA_getorcreatebase(L, chunk);
   totally_free(chunk);  /* kept alive by the policy reference */
-  if (f == NULL)
+  if (f == NULL || (f->flags & FF_UNTYPED))
     return pusherr(L, "cannot register constructed foreign struct");
   luaA_pushforeign(L, f);
   result_idx = lua_gettop(L);
@@ -1399,7 +1402,7 @@ static int addr_get (lua_State *L, void *data, ForeignType *ft, TValue *out) {
     return 0;
   }
   base = luaA_getorcreatebase(L, ptr);
-  if (base != NULL) {
+  if (base != NULL && !(base->flags & FF_UNTYPED)) {
     /* prefer the base when that does not break semantics */
     if (at->pointee != NULL && at->pointee->ft_kind == VOID) {
       setfrnvalue(L, out, base);
@@ -1594,7 +1597,7 @@ static int array_ctor (lua_State *L, int first_arg, ForeignType *ft) {
 
   f = luaA_getorcreatebase(L, chunk);
   totally_free(chunk);  /* kept alive by the policy reference */
-  if (f == NULL)
+  if (f == NULL || (f->flags & FF_UNTYPED))
     return pusherr(L, "cannot register constructed foreign array");
   luaA_pushforeign(L, f);
 
@@ -1909,6 +1912,29 @@ static void purge_roots_in (AllocsState *as, const char *start,
   }
 }
 
+/* the flexible byte array of untyped memory's base Foreigns */
+static ForeignType *untyped_basetype (lua_State *L) {
+  static struct uniqtype *byte, *arr;
+  static int looked_up;
+  ForeignType *ft;
+  if (!looked_up) {
+    looked_up = 1;
+    byte = cast(struct uniqtype *,
+        dlsym(RTLD_DEFAULT, "__uniqtype____uninterpreted_byte"));
+    if (byte == NULL)
+      fprintf(stderr, "lua: liballocs has no __uniqtype____uninterpreted_byte: "
+          "memory it has no type for is not kept alive by its Foreigns. "
+          "Fix: run under a liballocs that defines it\n");
+  }
+  if (arr == NULL && byte != NULL
+      && &__liballocs_get_or_create_flexible_array_type != NULL)
+    arr = __liballocs_get_or_create_flexible_array_type(byte);
+  if (arr == NULL) return NULL;
+  ft = luaA_gettype(L, arr);
+  if (ft == NULL) lua_pop(L, 1);
+  return ft;
+}
+
 Foreign *luaA_getorcreatebase (lua_State *L, void *addr) {
   AllocsState *as = luaA_getstate(L);
   struct allocator *allocator = NULL;
@@ -1930,8 +1956,12 @@ Foreign *luaA_getorcreatebase (lua_State *L, void *addr) {
 
   err = __liballocs_get_alloc_info(raw, &allocator, &alloc_start,
                                    &alloc_size, &alloc_type, NULL);
-  if (err || !allocator || !allocator->has_lifetime_insert
-      || !alloc_type)
+  if (err == &__liballocs_err_unrecognised_alloc_site)
+    alloc_type = NULL;  /* untyped: base and size are still filled in */
+  else if (err)
+    return NULL;
+  if (!allocator || !allocator->has_lifetime_insert
+      || !alloc_start)
     return NULL;
 
   /* liballocs answers in raw address space; recover the addresslike */
@@ -1944,17 +1974,37 @@ Foreign *luaA_getorcreatebase (lua_State *L, void *addr) {
     return f;
   }
 
-  ft = luaA_gettype(L, alloc_type);
-  if (ft == NULL) { lua_pop(L, 1); return NULL; }  /* pop error message */
-  if (!ft->ft_frn) return NULL;  /* no foreign representation (scalars) */
-
-  f = luaA_newforeign(L, base_addr, ft, view_length(ft, base_addr),
-                      (ft->ft_kind == SUBPROGRAM) ? LUA_VFFUNC : LUA_VFOREIGN);
+  ft = (alloc_type != NULL) ? luaA_gettype(L, alloc_type) : NULL;
+  if (ft == NULL && alloc_type != NULL)
+    lua_pop(L, 1);  /* pop error message */
+  if (ft != NULL && ft->ft_kind == ADDRESS) {
+    /* a pointer-typed block: an array of its pointers, as a cell */
+    struct uniqtype *arr = (&__liballocs_get_or_create_flexible_array_type
+                            != NULL)
+        ? __liballocs_get_or_create_flexible_array_type(alloc_type) : NULL;
+    ft = (arr != NULL) ? luaA_gettype(L, arr) : NULL;
+    if (ft == NULL && arr != NULL) lua_pop(L, 1);
+    if (ft != NULL)
+      f = luaA_newforeign(L, base_addr, ft, (size_t)alloc_size
+                          / UNIQTYPE_SIZE_IN_BYTES(alloc_type), LUA_VFOREIGN);
+  }
+  else if (ft != NULL && ft->ft_frn)
+    f = luaA_newforeign(L, base_addr, ft, view_length(ft, base_addr),
+                        (ft->ft_kind == SUBPROGRAM) ? LUA_VFFUNC
+                                                    : LUA_VFOREIGN);
+  if (f == NULL) {  /* no type, or no foreign representation: bytes that
+                      only hold */
+    ft = untyped_basetype(L);
+    if (ft == NULL) return NULL;
+    f = luaA_newforeign(L, base_addr, ft, (size_t)alloc_size, LUA_VFOREIGN);
+    f->flags |= FF_UNTYPED;
+  }
   if (!(f->flags & FF_BASE)) {
     f->flags |= FF_BASE;
     chunkref_inc(base_addr);
     luaA_mapset(L, &as->basemap, base_addr, f);
-    purge_roots_in(as, cast(const char *, base_addr), (size_t)alloc_size);
+    if (!(f->flags & FF_UNTYPED))
+      purge_roots_in(as, cast(const char *, base_addr), (size_t)alloc_size);
     /* make the GC pacer see the adopted C memory (the debt resets at
        the end of each cycle, so this only accelerates the next one) */
     if (alloc_size > 0)

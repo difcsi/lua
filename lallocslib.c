@@ -938,7 +938,7 @@ static int allocs_load (lua_State *L) {
 static int allocs_from_address (lua_State *L) {
   lua_Integer addr = luaL_checkinteger(L, 1);
   Foreign *f = luaA_getorcreatebase(L, (void *)(uintptr_t)addr);
-  if (f == NULL)
+  if (f == NULL || (f->flags & FF_UNTYPED))
     return luaL_error(L,
         "proxy_from_address: no liballocs proxy type for address %p",
         (void *)(uintptr_t)addr);
