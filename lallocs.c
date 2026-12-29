@@ -1521,7 +1521,7 @@ static void *addr_dataptr (lua_State *L, const TValue *v, ForeignType *ft) {
     ForeignTypeAddress *fat = cast(ForeignTypeAddress *, f->ftype);
     if (fat->pointee == &at->ft
         || (fat->pointee != NULL && fat->pointee->ft_type == ft->ft_type))
-      return f->addr;
+      return luaA_rawaddr(f);
   }
   return NULL;
 }
