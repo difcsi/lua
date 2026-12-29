@@ -432,6 +432,18 @@ static int slot_is_lua_known (AllocsState *as, const void **from) {
   return f != NULL && !(f->flags & FF_UNTYPED);
 }
 
+/* key of a slot in the root set: its handle if it is in an Alaska object,
+** which may move while the slot is a root */
+static const void *rootkey (const void **slot) {
+#ifdef SS_HAVE_ALASKA
+  if (!ss_is_handle(slot) && &alaska_handle_for != NULL) {
+    const void *handle = alaska_handle_for((void *)slot);
+    if (handle != NULL) return handle;
+  }
+#endif
+  return slot;
+}
+
 static void lp_addref (const void *target, const void **from) {
   AllocsState *as;
   pthread_mutex_lock(&g_states_mu);
@@ -440,7 +452,7 @@ static void lp_addref (const void *target, const void **from) {
     if (f == NULL) continue;
     if (slot_is_lua_known(as, from))
       continue;  /* internal edge: the GC traversal covers it */
-    luaA_mapset(NULL, &as->roots, from, f);
+    luaA_mapset(NULL, &as->roots, rootkey(from), f);
     /* Keep the rooted object safe against an in-progress collection:
        it may already have been overlooked (root added after 'atomic')
        or even dead-marked but not yet swept. */
@@ -460,8 +472,10 @@ static void lp_delref (const void *target, const void **from) {
   AllocsState *as;
   (void)target;  /* spurious calls from inexistent locations expected */
   pthread_mutex_lock(&g_states_mu);
-  for (as = g_states; as != NULL; as = as->next)
-    luaA_mapremove(&as->roots, from);
+  for (as = g_states; as != NULL; as = as->next) {
+    if (as->roots.live > 0)
+      luaA_mapremove(&as->roots, rootkey(from));
+  }
   pthread_mutex_unlock(&g_states_mu);
 }
 
@@ -2092,13 +2106,14 @@ void luaA_retainstoredptr (lua_State *L, Foreign *f, const void **dest,
   AllocsState *as = luaA_getstate(L);
   Foreign *basef;
   if (val == NULL || f->addr != (void *)val) return;
-  if (luaA_mapget(&as->roots, dest) != NULL)
+  if (as->roots.live > 0
+      && luaA_mapget(&as->roots, rootkey(dest)) != NULL)
     return;  /* the GC policy already manages this slot */
   if (slot_is_lua_known(as, dest))
     return;  /* internal edge: the GC traversal covers it */
   basef = cast(Foreign *, luaA_mapget(&as->basemap, val));
   if (basef == f)
-    luaA_mapset(L, &as->roots, dest, f);
+    luaA_mapset(L, &as->roots, rootkey(dest), f);
 }
 
 
