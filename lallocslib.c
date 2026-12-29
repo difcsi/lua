@@ -441,7 +441,7 @@ static int frn_next (lua_State *L) {
         return 1;
       }
       lua_pushstring(L, ct->fields[i].name);
-      if (luaA_pushfromdata(L, (char *)luaA_rawaddr(f)
+      if (luaA_pushfromdata(L, (char *)f->addr
                                + ct->fields[i].offset,
                             ct->fields[i].type, 0))
         return lua_error(L);
@@ -459,7 +459,7 @@ static int frn_next (lua_State *L) {
       }
       esz = UNIQTYPE_SIZE_IN_BYTES(at->pointee->ft_type);
       lua_pushinteger(L, i);
-      if (luaA_pushfromdata(L, (char *)luaA_rawaddr(f)
+      if (luaA_pushfromdata(L, (char *)f->addr
                                + (size_t)(i - 1) * esz,
                             at->pointee, 0))
         return lua_error(L);
@@ -583,7 +583,7 @@ static int frn_tostring (lua_State *L) {
         first = 0;
         luaL_addstring(&b, fld->name);
         luaL_addstring(&b, ": ");
-        if (luaA_pushfromdata(L, (char *)luaA_rawaddr(f) + fld->offset,
+        if (luaA_pushfromdata(L, (char *)f->addr + fld->offset,
                               fld->type, 0))
           return lua_error(L);
         addfieldvalue(L, &b);
@@ -616,7 +616,7 @@ static int frn_tostring (lua_State *L) {
         luaL_addstring(&b, "<[");
         for (i = 0; i < f->length; i++) {
           if (i > 0) luaL_addstring(&b, ", ");
-          if (luaA_pushfromdata(L, (char *)luaA_rawaddr(f) + i * esz,
+          if (luaA_pushfromdata(L, (char *)f->addr + i * esz,
                                 at->pointee, 0))
             return lua_error(L);
           addfieldvalue(L, &b);
