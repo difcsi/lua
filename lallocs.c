@@ -2112,8 +2112,10 @@ static void clear_tracked_slots (AllocsState *as, char *region,
     const void **slot = (const void **)region;
     if (end != NULL && (size_t)(end - region) < sizeof(void *)) return;
     if (*slot) {
+      void *old = cast(void *, *slot);
       lp_delref(NULL, slot);
       *slot = NULL;
+      ss_dec_refcount(old);
     }
   }
   else if (UNIQTYPE_IS_ARRAY_TYPE(t)) {
