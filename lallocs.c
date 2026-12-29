@@ -2032,12 +2032,15 @@ void luaA_retainstoredptr (lua_State *L, Foreign *f, const void **dest,
 }
 
 
-/* recursive walk clearing every tracked pointer slot in a region */
-static void clear_tracked_slots (AllocsState *as, void *region,
-                                 struct uniqtype *t) {
-  if (t == NULL) return;
+/* recursive walk clearing every tracked pointer slot in a region, never
+** past 'end' (the allocation's end; NULL if unknown: an unbounded array
+** is then walked for one element) */
+static void clear_tracked_slots (AllocsState *as, char *region,
+                                 struct uniqtype *t, const char *end) {
+  if (t == NULL || (end != NULL && region >= end)) return;
   if (UNIQTYPE_IS_POINTER_TYPE(t)) {
     const void **slot = (const void **)region;
+    if (end != NULL && (size_t)(end - region) < sizeof(void *)) return;
     if (*slot) {
       lp_delref(NULL, slot);
       *slot = NULL;
@@ -2045,20 +2048,24 @@ static void clear_tracked_slots (AllocsState *as, void *region,
   }
   else if (UNIQTYPE_IS_ARRAY_TYPE(t)) {
     struct uniqtype *et = UNIQTYPE_ARRAY_ELEMENT_TYPE(t);
-    unsigned long esz;
-    unsigned n, i;
+    size_t esz, n, i;
     if (et == NULL) return;
     esz = UNIQTYPE_SIZE_IN_BYTES(et);
-    n = UNIQTYPE_ARRAY_LENGTH(t);
+    n = UNIQTYPE_HAS_KNOWN_LENGTH(t) ? (size_t)UNIQTYPE_ARRAY_LENGTH(t)
+        : (end != NULL) ? (size_t)-1 : 1;
+    if (esz == 0)
+      n = (n > 0) ? 1 : 0;
+    else if (end != NULL && n > (size_t)(end - region) / esz)
+      n = (size_t)(end - region) / esz;
     for (i = 0; i < n; i++)
-      clear_tracked_slots(as, (char *)region + i * esz, et);
+      clear_tracked_slots(as, region + i * esz, et, end);
   }
   else if (UNIQTYPE_IS_COMPOSITE_TYPE(t)) {
     unsigned nmemb = UNIQTYPE_COMPOSITE_MEMBER_COUNT(t);
     unsigned i;
     for (i = 0; i < nmemb; i++)
-      clear_tracked_slots(as, (char *)region + t->related[i].un.memb.off,
-                          t->related[i].un.memb.ptr);
+      clear_tracked_slots(as, region + t->related[i].un.memb.off,
+                          t->related[i].un.memb.ptr, end);
   }
 }
 
@@ -2066,12 +2073,23 @@ void luaA_release (lua_State *L, Foreign *f) {
   AllocsState *as = luaA_getstate(L);
   void *raw;
   struct uniqtype *t;
+  const void *alloc_start = NULL;
+  unsigned long alloc_size = 0;
+  struct liballocs_err *err;
+  const char *end = NULL;
   if (f->flags & FF_RELEASED) return;  /* idempotent */
 
   raw = ss_translate(f->addr);
   t = ss_alloc_get_type(f->addr);
   if (t == NULL) t = (struct uniqtype *)f->ftype->ft_type;
-  clear_tracked_slots(as, raw, t);
+  if (allocs_runtime_present()) {
+    err = __liballocs_get_alloc_info(raw, NULL, &alloc_start, &alloc_size,
+                                     NULL, NULL);
+    if ((!err || err == &__liballocs_err_unrecognised_alloc_site)
+        && alloc_start != NULL)
+      end = (const char *)alloc_start + alloc_size;
+  }
+  clear_tracked_slots(as, cast(char *, raw), t, end);
 
   if (f->flags & FF_BASE) {
     luaA_mapremove(&as->basemap, f->addr);
